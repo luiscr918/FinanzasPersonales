@@ -80,6 +80,11 @@ interface FinanceValue {
   addProjectContribution: (
     value: Omit<ProjectContribution, "id" | "date"> & { date: Date },
   ) => Promise<void>;
+  updateProjectContribution: (
+    id: string,
+    value: Omit<ProjectContribution, "id">,
+  ) => Promise<void>;
+  deleteProjectContribution: (id: string) => Promise<void>;
   addPerson: (value: Omit<Person, "id">) => Promise<void>;
   addRecurringIncome: (value: Omit<RecurringIncome, "id">) => Promise<void>;
   updateRecurringIncome: (
@@ -327,6 +332,27 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
     });
     await refresh();
   };
+  const updateProjectContribution = async (
+    id: string,
+    value: Omit<ProjectContribution, "id">,
+  ) => {
+    if (!user) return;
+    const { note, accountId, movementId, personId, date, ...fields } = value;
+    await updateDoc(doc(db, "users", user.uid, "projectContributions", id), {
+      ...fields,
+      date,
+      ...(note ? { note } : { note: deleteField() }),
+      ...(accountId ? { accountId } : { accountId: deleteField() }),
+      ...(movementId ? { movementId } : { movementId: deleteField() }),
+      ...(personId ? { personId } : { personId: deleteField() }),
+    });
+    await refresh();
+  };
+  const deleteProjectContribution = async (id: string) => {
+    if (!user) return;
+    await deleteDoc(doc(db, "users", user.uid, "projectContributions", id));
+    await refresh();
+  };
   const addPerson = async (value: Omit<Person, "id">) => {
     if (!user) return;
     await addDoc(path(user.uid, "people"), value);
@@ -468,7 +494,9 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
         addProject,
         updateProject,
         deleteProject,
-        addProjectContribution,
+         addProjectContribution,
+         updateProjectContribution,
+         deleteProjectContribution,
         addPerson,
         addRecurringIncome,
         updateRecurringIncome,

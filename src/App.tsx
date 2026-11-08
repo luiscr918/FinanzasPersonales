@@ -65,6 +65,7 @@ import {
   type Account,
   type Movement,
   type Project,
+  type ProjectContribution,
 } from "./types";
 import { dateInputValue } from "./lib/format";
 import { firebaseConfigured } from "./lib/firebase";
@@ -2364,7 +2365,7 @@ function RecurringExpensesPage() {
 }
 
 function Projects() {
-  const { projects, accounts, people, movements, projectContributions, addProject, updateProject, deleteProject, addMovement, addProjectContribution } = useFinance();
+  const { projects, accounts, people, movements, projectContributions, addProject, updateProject, deleteProject, addMovement, addProjectContribution, updateProjectContribution, deleteProjectContribution } = useFinance();
   const [form, setForm] = useState(false);
   const [editing, setEditing] = useState<Project | null>(null);
   const [entryProject, setEntryProject] = useState<Project | null>(null);
@@ -2378,12 +2379,15 @@ function Projects() {
   const [entryType, setEntryType] = useState<"expense" | "income">("expense");
   const [entryAmount, setEntryAmount] = useState("");
   const [entryAccountId, setEntryAccountId] = useState("");
+  const [entryPaymentSource, setEntryPaymentSource] = useState<"account" | "external">("account");
+  const [entryPayerId, setEntryPayerId] = useState("");
   const [entryDescription, setEntryDescription] = useState("");
   const [contributionProject, setContributionProject] = useState<Project | null>(null);
   const [contributionPersonId, setContributionPersonId] = useState("");
   const [contributionAmount, setContributionAmount] = useState("");
   const [contributionReceived, setContributionReceived] = useState(false);
   const [contributionAccountId, setContributionAccountId] = useState("");
+  const [editingContribution, setEditingContribution] = useState<ProjectContribution | null>(null);
   const resetForm = () => { setName(""); setBudget(""); setStatus("planned"); setStartDate(""); setEndDate(""); setDescription(""); setParticipantIds([]); setEditing(null); setForm(false); };
   const startEdit = (project: Project) => {
     setEditing(project);
@@ -2418,6 +2422,23 @@ function Projects() {
     const amountCents = centsFromInput(contributionAmount);
     if (!contributionProject || amountCents <= 0) return;
     if (contributionReceived && (!contributionPersonId || !contributionAccountId)) return;
+    if (editingContribution) {
+      await updateProjectContribution(editingContribution.id, {
+        projectId: editingContribution.projectId,
+        amountCents,
+        personId: contributionPersonId || undefined,
+        accountId: contributionReceived ? contributionAccountId : undefined,
+        movementId: editingContribution.movementId,
+        date: editingContribution.date,
+        note: contributionReceived ? "Recibido en una cuenta propia" : "Aporte registrado sin movimiento bancario",
+      });
+      setEditingContribution(null);
+      setContributionProject(null);
+      setContributionAmount("");
+      setContributionPersonId("");
+      setContributionReceived(false);
+      return;
+    }
     let movementId: string | undefined;
     if (contributionReceived) {
       await addMovement({
@@ -2451,27 +2472,50 @@ function Projects() {
   const saveEntry = async (e: React.FormEvent) => {
     e.preventDefault();
     const amountCents = centsFromInput(entryAmount);
-    if (!entryProject || amountCents <= 0 || !entryAccountId || !entryDescription) return;
+    if (!entryProject || amountCents <= 0 || !entryDescription) return;
+    if (entryPaymentSource === "account" && !entryAccountId) return;
+    if (entryPaymentSource === "external" && !entryPayerId) return;
     const sign = entryType === "expense" ? -1 : 1;
     await addMovement({
       type: entryType,
       amountCents,
-      accountId: entryAccountId,
+      ...(entryPaymentSource === "account" ? { accountId: entryAccountId } : {}),
+      ...(entryPaymentSource === "external" ? { personId: entryPayerId } : {}),
       projectId: entryProject.id,
       category: entryType === "expense" ? "Otros" : "Otros",
       description: entryDescription,
       date: new Date(),
-      accountEffectCents: amountCents * sign,
-      personalEffectCents: amountCents * sign,
+      accountEffectCents: entryPaymentSource === "account" ? amountCents * sign : 0,
+      personalEffectCents: entryPaymentSource === "account" ? amountCents * sign : 0,
       thirdPartyEffectCents: 0,
     });
     setEntryProject(null);
     setEntryAmount("");
     setEntryDescription("");
+    setEntryPaymentSource("account");
+    setEntryPayerId("");
   };
   const remove = async (project: Project) => {
     const result = await Swal.fire({ title: "¿Eliminar proyecto?", text: "Los movimientos vinculados se conservarán, pero dejarán de mostrar el proyecto.", icon: "warning", showCancelButton: true, confirmButtonText: "Eliminar", cancelButtonText: "Cancelar", confirmButtonColor: "#ef6b78", background: "#101c2c", color: "#fff" });
     if (result.isConfirmed) await deleteProject(project.id);
+  };
+  const completeEqualSplit = async (project: Project) => {
+    const participants = people.filter((person) => (project.participantIds ?? []).includes(person.id));
+    const linked = movements.filter((movement) => movement.projectId === project.id);
+    const total = linked.filter((movement) => movement.type === "expense").reduce((sum, movement) => sum + movement.amountCents, 0);
+    const contributions = projectContributions.filter((contribution) => contribution.projectId === project.id);
+    const missing = participants.filter((person) => !contributions.some((contribution) => contribution.personId === person.id));
+    const remaining = total - contributions.reduce((sum, contribution) => sum + contribution.amountCents, 0);
+    if (!missing.length || remaining <= 0) return;
+    const base = Math.floor(remaining / missing.length);
+    const remainder = remaining % missing.length;
+    await Promise.all(missing.map((person, index) => addProjectContribution({
+      projectId: project.id,
+      amountCents: base + (index < remainder ? 1 : 0),
+      personId: person.id,
+      date: new Date(),
+      note: "Reparto igualitario editable",
+    })));
   };
   const statusLabel = { planned: "Planeado", active: "Activo", paused: "Pausado", completed: "Terminado" };
   return (
@@ -2492,7 +2536,8 @@ function Projects() {
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label="Tipo"><select className="input" value={entryType} onChange={(e) => setEntryType(e.target.value as typeof entryType)}><option value="expense">Gasto del proyecto</option><option value="income">Ingreso del proyecto</option></select></Field>
           <Field label="Monto (USD)"><input className="input" required type="number" min="0.01" step="0.01" value={entryAmount} onChange={(e) => setEntryAmount(e.target.value)} /></Field>
-          <Field label="Cuenta afectada"><select className="input" required value={entryAccountId} onChange={(e) => setEntryAccountId(e.target.value)}><option value="">Selecciona una cuenta</option>{accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}</select></Field>
+          <Field label="Quién pagó"><select className="input" value={entryPaymentSource} onChange={(e) => setEntryPaymentSource(e.target.value as typeof entryPaymentSource)}><option value="account">Yo, desde una de mis cuentas</option><option value="external">Otra persona, desde fuera de mis cuentas</option></select></Field>
+          {entryPaymentSource === "account" ? <Field label="Cuenta afectada"><select className="input" required value={entryAccountId} onChange={(e) => setEntryAccountId(e.target.value)}><option value="">Selecciona una cuenta</option>{accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}</select></Field> : <Field label="Participante que pagó"><select className="input" required value={entryPayerId} onChange={(e) => setEntryPayerId(e.target.value)}><option value="">Selecciona quién pagó</option>{people.filter((person) => (entryProject.participantIds ?? []).includes(person.id)).map((person) => <option key={person.id} value={person.id}>{person.name}</option>)}</select></Field>}
           <Field label="Descripción"><input className="input" required value={entryDescription} onChange={(e) => setEntryDescription(e.target.value)} placeholder="Pago de publicidad" /></Field>
         </div>
       </FormCard>}
@@ -2507,8 +2552,8 @@ function Projects() {
       <div className="grid gap-4 md:grid-cols-2">
         {projects.map((project) => {
           const linked = movements.filter((movement) => movement.projectId === project.id);
-          const expenses = Math.abs(linked.filter((movement) => movement.personalEffectCents < 0).reduce((sum, movement) => sum + movement.personalEffectCents, 0));
-          const income = linked.filter((movement) => movement.personalEffectCents > 0).reduce((sum, movement) => sum + movement.personalEffectCents, 0);
+           const expenses = linked.filter((movement) => movement.type === "expense").reduce((sum, movement) => sum + movement.amountCents, 0);
+           const income = linked.filter((movement) => movement.type === "income").reduce((sum, movement) => sum + movement.amountCents, 0);
           const result = income - expenses;
           const contributions = projectContributions.filter((contribution) => contribution.projectId === project.id);
           const ownContribution = contributions.filter((contribution) => !contribution.personId).reduce((sum, contribution) => sum + contribution.amountCents, 0);
@@ -2519,8 +2564,9 @@ function Projects() {
             {project.description && <p className="mt-1 text-xs text-slate-400">{project.description}</p>}
             <p className="mt-2 text-xs text-slate-500">Participantes: {participantNames || "Solo tú"}</p>
             <div className="mt-5 grid grid-cols-3 gap-3 text-xs"><div><p className="text-slate-500">Presupuesto</p><p className="mt-1 font-semibold text-white">{money(project.budgetCents)}</p></div><div><p className="text-slate-500">Gastado</p><p className="mt-1 font-semibold text-amber-200">{money(expenses)}</p></div><div><p className="text-slate-500">Resultado</p><p className={`mt-1 font-semibold ${result >= 0 ? "text-mint" : "text-rose-300"}`}>{money(result)}</p></div></div>
-            <p className="mt-3 text-xs text-slate-400">Aportes registrados: {money(contributions.reduce((sum, contribution) => sum + contribution.amountCents, 0))} · Tu aporte: {money(ownContribution)}</p>
-            <div className="mt-5 flex flex-wrap gap-2"><button className="btn-primary" onClick={() => { setEntryProject(project); setEntryAccountId(accounts[0]?.id ?? ""); }}><Plus size={15} /> Registrar movimiento</button><button className="btn-ghost" onClick={() => { setContributionProject(project); setContributionAccountId(accounts[0]?.id ?? ""); }}><Plus size={15} /> Registrar aporte</button><button className="btn-ghost" onClick={() => startEdit(project)}><Pencil size={15} /> Editar</button><button className="btn-ghost text-rose-300" onClick={() => void remove(project)}><Trash2 size={15} /> Eliminar</button></div>
+             <p className="mt-3 text-xs text-slate-400">Aportes registrados: {money(contributions.reduce((sum, contribution) => sum + contribution.amountCents, 0))} · Tu aporte: {money(ownContribution)}</p>
+             {!!contributions.length && <div className="mt-4 space-y-2">{contributions.map((contribution) => <div className="flex items-center justify-between rounded-xl border border-white/[.06] px-3 py-2 text-xs" key={contribution.id}><span className="text-slate-300">{people.find((person) => person.id === contribution.personId)?.name ?? "Tú"}</span><span className="ml-auto mr-3 font-semibold text-white">{money(contribution.amountCents)}</span><button className="text-slate-400 hover:text-white" onClick={() => { setEditingContribution(contribution); setContributionProject(project); setContributionPersonId(contribution.personId ?? ""); setContributionAmount((contribution.amountCents / 100).toFixed(2)); setContributionReceived(!!contribution.accountId); setContributionAccountId(contribution.accountId ?? ""); }}>Editar</button><button className="ml-2 text-rose-300" onClick={() => void deleteProjectContribution(contribution.id)}>Eliminar</button></div>)}</div>}
+             <div className="mt-5 flex flex-wrap gap-2"><button className="btn-primary" onClick={() => { setEntryProject(project); setEntryPaymentSource("account"); setEntryAccountId(accounts[0]?.id ?? ""); }}><Plus size={15} /> Registrar movimiento</button><button className="btn-ghost" onClick={() => { setEditingContribution(null); setContributionProject(project); setContributionAccountId(accounts[0]?.id ?? ""); }}><Plus size={15} /> Registrar aporte</button><button className="btn-ghost" onClick={() => void completeEqualSplit(project)}>Completar reparto igual</button><button className="btn-ghost" onClick={() => startEdit(project)}><Pencil size={15} /> Editar</button><button className="btn-ghost text-rose-300" onClick={() => void remove(project)}><Trash2 size={15} /> Eliminar</button></div>
           </div>;
         })}
       </div>
@@ -2747,8 +2793,8 @@ function Reports() {
     projects,
     projectContributions,
   } = useFinance();
-  const accountName = (id: string) =>
-    accounts.find((a) => a.id === id)?.name ?? "Cuenta no encontrada";
+  const accountName = (id?: string) =>
+    id ? accounts.find((a) => a.id === id)?.name ?? "Cuenta no encontrada" : "Pago externo";
   const dateOf = (date: Movement["date"]) =>
     date?.toDate?.().toLocaleDateString("es-EC") ?? "";
   const exportMovements = () => {
@@ -2891,8 +2937,8 @@ function Reports() {
     projects.forEach((project) => {
       const linked = movements.filter((movement) => movement.projectId === project.id);
       const contributions = projectContributions.filter((contribution) => contribution.projectId === project.id);
-      const expenses = Math.abs(linked.filter((movement) => movement.personalEffectCents < 0).reduce((sum, movement) => sum + movement.personalEffectCents, 0));
-      const income = linked.filter((movement) => movement.personalEffectCents > 0).reduce((sum, movement) => sum + movement.personalEffectCents, 0);
+      const expenses = linked.filter((movement) => movement.type === "expense").reduce((sum, movement) => sum + movement.amountCents, 0);
+      const income = linked.filter((movement) => movement.type === "income").reduce((sum, movement) => sum + movement.amountCents, 0);
       add("PROYECTOS", project.name, `Presupuesto ${(project.budgetCents / 100).toFixed(2)} · Aportes ${(contributions.reduce((sum, contribution) => sum + contribution.amountCents, 0) / 100).toFixed(2)} · Gastos ${(expenses / 100).toFixed(2)} · Resultado ${((income - expenses) / 100).toFixed(2)}`, `${project.status} · ${project.description ?? "Sin descripción"}`);
     });
     movements.forEach((m) =>
@@ -2951,8 +2997,8 @@ function Reports() {
     const projectLines = projects.map((project) => {
       const linked = movements.filter((movement) => movement.projectId === project.id);
       const contributions = projectContributions.filter((contribution) => contribution.projectId === project.id);
-      const expenses = Math.abs(linked.filter((movement) => movement.personalEffectCents < 0).reduce((sum, movement) => sum + movement.personalEffectCents, 0));
-      const income = linked.filter((movement) => movement.personalEffectCents > 0).reduce((sum, movement) => sum + movement.personalEffectCents, 0);
+      const expenses = linked.filter((movement) => movement.type === "expense").reduce((sum, movement) => sum + movement.amountCents, 0);
+      const income = linked.filter((movement) => movement.type === "income").reduce((sum, movement) => sum + movement.amountCents, 0);
       const contributionLines = contributions.map((contribution) => {
         const person = contribution.personId ? people.find((item) => item.id === contribution.personId)?.name ?? "Persona" : "Yo";
         return `${person}: ${money(contribution.amountCents)}`;

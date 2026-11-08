@@ -35,7 +35,7 @@ export interface Movement {
   id: string;
   type: MovementType;
   amountCents: number;
-  accountId: string;
+  accountId?: string;
   destinationAccountId?: string;
   category?: string;
   description: string;
