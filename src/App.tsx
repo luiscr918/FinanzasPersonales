@@ -34,6 +34,7 @@ import {
   ChevronRight,
   CircleDollarSign,
   CreditCard,
+  Droplets,
   Eye,
   EyeOff,
   Gauge,
@@ -69,12 +70,14 @@ import {
 } from "./types";
 import { dateInputValue } from "./lib/format";
 import { firebaseConfigured } from "./lib/firebase";
+import { LiquidityOverview, LiquidityPage } from "./Liquidity";
 
 const nav = [
   { to: "/", label: "Resumen", icon: LayoutDashboard },
   { to: "/movimientos", label: "Movimientos", icon: Receipt },
   { to: "/transferencias", label: "Transferencias", icon: ArrowLeftRight },
   { to: "/cuentas", label: "Mis cuentas", icon: WalletCards },
+  { to: "/liquidez", label: "Liquidez", icon: Droplets },
   { to: "/terceros", label: "Dinero de terceros", icon: HeartHandshake },
   { to: "/objetivos", label: "Objetivos", icon: Target },
   { to: "/proyectos", label: "Proyectos", icon: BriefcaseBusiness },
@@ -366,6 +369,7 @@ function Shell() {
             <Route path="/ingresos-fijos" element={<RecurringIncomePage />} />
             <Route path="/gastos-fijos" element={<RecurringExpensesPage />} />
             <Route path="/cuentas" element={<Accounts />} />
+            <Route path="/liquidez" element={<LiquidityPage />} />
             <Route path="/terceros" element={<ThirdParties />} />
             <Route path="/objetivos" element={<Goals />} />
             <Route path="/proyectos" element={<Projects />} />
@@ -555,6 +559,7 @@ function Dashboard() {
               tone="amber"
             />
           </div>
+          <LiquidityOverview />
           <div className="mt-5 grid gap-5 xl:grid-cols-[1.6fr_1fr]">
             <div className="panel p-5 sm:p-6">
               <div className="mb-6 flex items-start justify-between">
