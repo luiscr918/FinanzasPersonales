@@ -484,6 +484,13 @@ function Stat({
 
 function Dashboard() {
   const { summary, movements, accounts, goals, loading } = useFinance();
+  const currentDate = new Date().toLocaleDateString("es", {
+    weekday: "long",
+    day: "2-digit",
+    month: "long",
+  });
+  const dashboardDate =
+    currentDate.charAt(0).toUpperCase() + currentDate.slice(1);
   const chart = [
     {
       month: "Ago",
@@ -521,7 +528,7 @@ function Dashboard() {
       ) : (
         <>
           <PageIntro
-            eyebrow="Domingo, 01 de noviembre"
+            eyebrow={dashboardDate}
             title="Tu panorama financiero"
             text="Una vista honesta de lo que tienes, lo que debes y lo que puedes decidir."
             action={
