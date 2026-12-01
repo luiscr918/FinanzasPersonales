@@ -19,6 +19,8 @@ import {
   serverTimestamp,
   Timestamp,
   updateDoc,
+  where,
+  writeBatch,
 } from "firebase/firestore";
 import { authorizedUid, db } from "../lib/firebase";
 import { useAuth } from "./AuthContext";
@@ -54,6 +56,10 @@ interface FinanceValue {
   updateAccount: (id: string, value: Omit<Account, "id">) => Promise<void>;
   addMovement: (
     value: Omit<Movement, "id" | "date"> & { date: Date },
+  ) => Promise<void>;
+  updateMovement: (
+    id: string,
+    value: { date: Date; description: string },
   ) => Promise<void>;
   addTransfer: (
     sourceAccountId: string,
@@ -200,6 +206,36 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
       date: Timestamp.fromDate(value.date),
       createdAt: serverTimestamp(),
     });
+    await refresh();
+  };
+  const updateMovement = async (
+    id: string,
+    value: { date: Date; description: string },
+  ) => {
+    if (!user) throw new Error("Debes iniciar sesión para editar movimientos.");
+    const movement = movements.find((item) => item.id === id);
+    if (!movement) throw new Error("El movimiento ya no está disponible.");
+    const description = value.description.trim();
+    if (!description || !Number.isFinite(value.date.getTime()))
+      throw new Error("Escribe una descripción y una fecha válidas.");
+    const batch = writeBatch(db);
+    const changes = {
+      description,
+      date: Timestamp.fromDate(value.date),
+    };
+    batch.update(doc(db, "users", user.uid, "movements", id), changes);
+    if (movement.type === "transfer" && movement.transferGroupId) {
+      const linked = await getDocs(
+        query(
+          path(user.uid, "movements"),
+          where("transferGroupId", "==", movement.transferGroupId),
+        ),
+      );
+      linked.docs.forEach((item) => {
+        if (item.id !== id) batch.update(item.ref, changes);
+      });
+    }
+    await batch.commit();
     await refresh();
   };
   const addTransferWithFee = async (
@@ -485,6 +521,7 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
         addAccount,
         updateAccount,
         addMovement,
+        updateMovement,
         addTransfer,
         addTransferWithFee,
         deleteMovement,

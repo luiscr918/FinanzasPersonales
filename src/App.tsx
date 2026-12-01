@@ -809,9 +809,11 @@ function Advisor() {
 
 function MovementRow({
   movement,
+  onEdit,
   onDelete,
 }: {
   movement: Movement;
+  onEdit?: () => void;
   onDelete?: () => void;
 }) {
   const isClassification = movement.type === "third_party_reclassify";
@@ -837,7 +839,9 @@ function MovementRow({
         <p className="truncate text-sm font-medium text-slate-200">
           {movement.description}
         </p>
-        <p className="text-xs text-slate-500">{typeLabel}</p>
+        <p className="text-xs text-slate-500">
+          {typeLabel} · {movement.date.toDate().toLocaleDateString("es-EC")}
+        </p>
       </div>
       <p
         className={`text-sm font-semibold ${isClassification ? "text-amber-200" : positive ? "text-mint" : "text-slate-200"}`}
@@ -846,6 +850,17 @@ function MovementRow({
           ? "Clasificado"
           : `${positive ? "+" : "-"}${money(Math.abs(movement.accountEffectCents))}`}
       </p>
+      {onEdit && (
+        <button
+          type="button"
+          onClick={onEdit}
+          aria-label={`Editar movimiento: ${movement.description}`}
+          title="Editar fecha y descripción"
+          className="shrink-0 p-2 text-slate-500 hover:text-mint"
+        >
+          <Pencil size={15} />
+        </button>
+      )}
       {onDelete && (
         <button
           onClick={onDelete}
@@ -1174,11 +1189,13 @@ function FormCard({
   onSubmit,
   onCancel,
   children,
+  busy = false,
 }: {
   title: string;
   onSubmit: (e: React.FormEvent) => void;
   onCancel: () => void;
   children: React.ReactNode;
+  busy?: boolean;
 }) {
   return (
     <form onSubmit={onSubmit} className="panel mb-6 p-5 sm:p-6">
@@ -1187,6 +1204,7 @@ function FormCard({
         <button
           type="button"
           onClick={onCancel}
+          disabled={busy}
           className="text-slate-500 hover:text-white"
         >
           <X size={18} />
@@ -1194,10 +1212,12 @@ function FormCard({
       </div>
       {children}
       <div className="mt-5 flex justify-end gap-3">
-        <button type="button" onClick={onCancel} className="btn-ghost">
+        <button type="button" onClick={onCancel} disabled={busy} className="btn-ghost">
           Cancelar
         </button>
-        <button className="btn-primary">Guardar</button>
+        <button disabled={busy} className="btn-primary">
+          {busy ? "Guardando…" : "Guardar"}
+        </button>
       </div>
     </form>
   );
@@ -1224,9 +1244,79 @@ function Movements() {
     categories,
     addMovement,
     addTransfer,
+    updateMovement,
     deleteMovement,
   } = useFinance();
   const [form, setForm] = useState(false);
+  const [editing, setEditing] = useState<Movement | null>(null);
+  const [editDate, setEditDate] = useState("");
+  const [editDescription, setEditDescription] = useState("");
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [editError, setEditError] = useState("");
+  const [showFilters, setShowFilters] = useState(false);
+  const [filterFrom, setFilterFrom] = useState("");
+  const [filterTo, setFilterTo] = useState("");
+  const [filterType, setFilterType] = useState<Movement["type"] | "">("");
+  const [filterAccount, setFilterAccount] = useState("");
+  const [filterDescription, setFilterDescription] = useState("");
+  const normalizeSearch = (value: string) =>
+    value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLocaleLowerCase("es").trim();
+  const search = normalizeSearch(filterDescription);
+  const hasFilters = Boolean(filterFrom || filterTo || filterType || filterAccount || search);
+  const invalidDateRange = Boolean(filterFrom && filterTo && filterFrom > filterTo);
+  const filteredMovements = movements.filter((movement) => {
+    const movementDate = dateInputValue(movement.date.toDate());
+    return (
+      (!filterFrom || movementDate >= filterFrom) &&
+      (!filterTo || movementDate <= filterTo) &&
+      (!filterType || movement.type === filterType) &&
+      (!filterAccount || movement.accountId === filterAccount || movement.destinationAccountId === filterAccount) &&
+      (!search || normalizeSearch(movement.description).includes(search))
+    );
+  });
+  const clearFilters = () => {
+    setFilterFrom("");
+    setFilterTo("");
+    setFilterType("");
+    setFilterAccount("");
+    setFilterDescription("");
+  };
+  const startEdit = (movement: Movement) => {
+    if (savingEdit) return;
+    setForm(false);
+    setEditing(movement);
+    setEditDate(dateInputValue(movement.date.toDate()));
+    setEditDescription(movement.description);
+    setEditError("");
+  };
+  const saveEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editing || savingEdit) return;
+    setSavingEdit(true);
+    setEditError("");
+    try {
+      const originalDate = editing.date.toDate();
+      await updateMovement(editing.id, {
+        description: editDescription,
+        date: editDate === dateInputValue(originalDate)
+          ? originalDate
+          : new Date(`${editDate}T12:00:00`),
+      });
+      setEditing(null);
+      await Swal.fire({
+        icon: "success",
+        title: "Movimiento actualizado",
+        timer: 1300,
+        showConfirmButton: false,
+        background: "#101c2c",
+        color: "#fff",
+      });
+    } catch {
+      setEditError("No se pudieron guardar los cambios. Revisa la fecha, la descripción y tu conexión e inténtalo de nuevo.");
+    } finally {
+      setSavingEdit(false);
+    }
+  };
   const [kind, setKind] = useState<
     | "income"
     | "expense"
@@ -1311,12 +1401,48 @@ function Movements() {
         title="Movimientos"
         text="Cada entrada y salida queda registrada con su efecto real sobre tu dinero."
         action={
-          <button className="btn-primary" onClick={() => setForm(!form)}>
+          <button className="btn-primary" disabled={savingEdit} onClick={() => { setEditing(null); setForm(!form); }}>
             <Plus size={17} />
             Nuevo movimiento
           </button>
         }
       />
+      {editing && (
+        <FormCard
+          title="Editar movimiento"
+          onSubmit={saveEdit}
+          onCancel={() => setEditing(null)}
+          busy={savingEdit}
+        >
+          <p className="mb-4 text-sm text-slate-400">
+            Puedes corregir la fecha y la descripción. El monto de {money(editing.amountCents)} se conserva.
+            {editing.type === "transfer" && editing.transferGroupId && " Los cambios se aplicarán a las dos cuentas de la transferencia."}
+          </p>
+          <fieldset disabled={savingEdit} className="grid gap-4 sm:grid-cols-2">
+            <Field label="Fecha">
+              <input
+                aria-label="Fecha del movimiento"
+                className="input"
+                type="date"
+                required
+                value={editDate}
+                onChange={(e) => setEditDate(e.target.value)}
+              />
+            </Field>
+            <Field label="Descripción">
+              <input
+                aria-label="Descripción del movimiento"
+                className="input"
+                required
+                autoFocus
+                value={editDescription}
+                onChange={(e) => setEditDescription(e.target.value)}
+              />
+            </Field>
+          </fieldset>
+          {editError && <p role="alert" className="mt-4 text-sm text-red-300">{editError}</p>}
+        </FormCard>
+      )}
       {form && (
         <FormCard
           title="Registrar movimiento"
@@ -1431,20 +1557,110 @@ function Movements() {
           <div>
             <h2 className="font-semibold text-white">Historial unificado</h2>
             <p className="mt-1 text-xs text-slate-500">
-              {movements.length} operaciones guardadas
+              {hasFilters
+                ? `${filteredMovements.length} de ${movements.length} operaciones`
+                : `${movements.length} operaciones guardadas`}
             </p>
           </div>
-          <button className="btn-ghost">
+          <button
+            type="button"
+            className="btn-ghost"
+            aria-expanded={showFilters}
+            aria-controls="movement-filters"
+            onClick={() => setShowFilters(!showFilters)}
+          >
             <CalendarDays size={16} />
-            Filtrar
+            {showFilters ? "Ocultar filtros" : hasFilters ? "Filtros activos" : "Filtrar"}
           </button>
         </div>
-        {movements.length ? (
+        {showFilters && (
+          <div id="movement-filters" className="mb-5 rounded-xl border border-white/[.06] p-4">
+            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+              <Field label="Desde">
+                <input
+                  aria-label="Filtrar desde la fecha"
+                  className="input"
+                  type="date"
+                  value={filterFrom}
+                  max={filterTo || undefined}
+                  onChange={(e) => setFilterFrom(e.target.value)}
+                />
+              </Field>
+              <Field label="Hasta">
+                <input
+                  aria-label="Filtrar hasta la fecha"
+                  className="input"
+                  type="date"
+                  value={filterTo}
+                  min={filterFrom || undefined}
+                  onChange={(e) => setFilterTo(e.target.value)}
+                />
+              </Field>
+              <Field label="Tipo de movimiento">
+                <select
+                  aria-label="Filtrar por tipo de movimiento"
+                  className="input"
+                  value={filterType}
+                  onChange={(e) => setFilterType(e.target.value as typeof filterType)}
+                >
+                  <option value="">Todos los tipos</option>
+                  <option value="expense">Gasto personal</option>
+                  <option value="income">Ingreso personal</option>
+                  <option value="interest">Interés acreditado</option>
+                  <option value="transfer">Transferencia entre mis cuentas</option>
+                  <option value="third_party_in">Dinero recibido de terceros</option>
+                  <option value="third_party_out">Dinero entregado a terceros</option>
+                  <option value="third_party_reclassify">Ajuste de dinero de terceros</option>
+                </select>
+              </Field>
+              <Field label="Cuenta">
+                <select
+                  aria-label="Filtrar por cuenta"
+                  className="input"
+                  value={filterAccount}
+                  onChange={(e) => setFilterAccount(e.target.value)}
+                >
+                  <option value="">Todas las cuentas</option>
+                  {accounts.map((account) => (
+                    <option key={account.id} value={account.id}>
+                      {account.name} · {account.bank}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+              <Field label="Buscar descripción">
+                <input
+                  aria-label="Buscar por descripción"
+                  className="input"
+                  type="search"
+                  placeholder="Ej. Alimentación o sueldo"
+                  value={filterDescription}
+                  onChange={(e) => setFilterDescription(e.target.value)}
+                />
+              </Field>
+            </div>
+            {invalidDateRange && (
+              <p role="alert" className="mt-3 text-sm text-red-300">
+                La fecha desde no puede ser posterior a la fecha hasta.
+              </p>
+            )}
+            <p className="mt-3 text-xs text-slate-500">Los filtros se aplican automáticamente e incluyen ambas fechas.</p>
+          </div>
+        )}
+        {hasFilters && (
+          <div className="mb-4 flex justify-end">
+            <button type="button" className="btn-ghost" onClick={clearFilters}>
+              <X size={15} /> Limpiar filtros
+            </button>
+          </div>
+        )}
+        {filteredMovements.length ? (
           <div className="divide-y divide-white/[.06]">
-            {movements.map((m) => (
+            {filteredMovements.map((m) => (
               <MovementRow
                 key={m.id}
                 movement={m}
+                onEdit={() => startEdit(m)}
                 onDelete={() => void askDelete(m.id)}
               />
             ))}
@@ -1452,8 +1668,10 @@ function Movements() {
         ) : (
           <Empty
             icon={Receipt}
-            title="Sin movimientos todavía"
-            text="Registra tu primer ingreso o gasto para comenzar a conocer tus patrones."
+            title={hasFilters ? "Sin coincidencias" : "Sin movimientos todavía"}
+            text={hasFilters
+              ? "Prueba con otros filtros o límpialos para ver todo el historial."
+              : "Registra tu primer ingreso o gasto para comenzar a conocer tus patrones."}
           />
         )}
       </div>
