@@ -37,6 +37,7 @@ import type {
   RecurringIncome,
 } from "../types";
 import { DEFAULT_CATEGORIES } from "../types";
+import { canDeleteLoanMovement, loanBalance } from "../lib/thirdParties";
 
 interface FinanceValue {
   accounts: Account[];
@@ -92,6 +93,7 @@ interface FinanceValue {
   ) => Promise<void>;
   deleteProjectContribution: (id: string) => Promise<void>;
   addPerson: (value: Omit<Person, "id">) => Promise<void>;
+  deletePerson: (id: string) => Promise<void>;
   addRecurringIncome: (value: Omit<RecurringIncome, "id">) => Promise<void>;
   updateRecurringIncome: (
     id: string,
@@ -294,7 +296,14 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
     );
   const deleteMovement = async (id: string) => {
     if (!user) return;
-    await deleteDoc(doc(db, "users", user.uid, "movements", id));
+    if (!canDeleteLoanMovement(movements, id)) {
+      throw new Error("Elimina primero los abonos asociados para que el saldo por cobrar no quede negativo.");
+    }
+    const linked = await getDocs(query(path(user.uid, "projectContributions"), where("movementId", "==", id)));
+    const batch = writeBatch(db);
+    linked.docs.forEach((item) => batch.update(item.ref, { movementId: deleteField() }));
+    batch.delete(doc(db, "users", user.uid, "movements", id));
+    await batch.commit();
     await refresh();
   };
   const addGoal = async (value: Omit<Goal, "id">) => {
@@ -394,6 +403,33 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
     await addDoc(path(user.uid, "people"), value);
     await refresh();
   };
+  const deletePerson = async (id: string) => {
+    if (!user) return;
+    const [linkedMovements, linkedContributions, linkedProjects] = await Promise.all([
+      getDocs(query(path(user.uid, "movements"), where("personId", "==", id))),
+      getDocs(query(path(user.uid, "projectContributions"), where("personId", "==", id))),
+      getDocs(query(path(user.uid, "projects"), where("participantIds", "array-contains", id))),
+    ]);
+    const moneyMovements = linkedMovements.docs.filter((item) => {
+      const type = item.data().type as string;
+      return type.startsWith("third_party_") || type === "loan_out" || type === "loan_repayment";
+    });
+    const deletedMovementIds = new Set(moneyMovements.map((item) => item.id));
+    if (1 + moneyMovements.length + linkedContributions.size + linkedProjects.size > 500)
+      throw new Error("Esta persona tiene demasiados registros para eliminarlos juntos. Elimina primero parte de sus operaciones.");
+    const batch = writeBatch(db);
+    moneyMovements.forEach((item) => batch.delete(item.ref));
+    linkedContributions.docs.forEach((item) => batch.update(item.ref, {
+      personName: people.find((person) => person.id === id)?.name ?? "Persona eliminada",
+      ...(deletedMovementIds.has(item.data().movementId) ? { movementId: deleteField() } : {}),
+    }));
+    linkedProjects.docs.forEach((item) => batch.update(item.ref, {
+      participantIds: (item.data().participantIds as string[]).filter((personId) => personId !== id),
+    }));
+    batch.delete(doc(db, "users", user.uid, "people", id));
+    await batch.commit();
+    await refresh();
+  };
   const addRecurringIncome = async (value: Omit<RecurringIncome, "id">) => {
     if (!user) return;
     const { description, ...fields } = value;
@@ -459,6 +495,7 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
       (sum, m) => sum + m.thirdPartyEffectCents,
       0,
     );
+    const loansReceivableCents = loanBalance(movements);
     const now = new Date();
     const month = movements.filter((m) => {
       const d = m.date?.toDate?.() ?? new Date();
@@ -493,7 +530,8 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
     return {
       bankBalanceCents,
       thirdPartyBalanceCents,
-      personalBalanceCents: bankBalanceCents - thirdPartyBalanceCents,
+      loansReceivableCents,
+      personalBalanceCents: bankBalanceCents - thirdPartyBalanceCents + loansReceivableCents,
       monthIncomeCents,
       monthExpenseCents,
       monthSavingsCents: monthIncomeCents - monthExpenseCents,
@@ -535,6 +573,7 @@ export function FinanceProvider({ children }: { children: ReactNode }) {
          updateProjectContribution,
          deleteProjectContribution,
         addPerson,
+        deletePerson,
         addRecurringIncome,
         updateRecurringIncome,
         deleteRecurringIncome,

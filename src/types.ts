@@ -7,6 +7,8 @@ export type MovementType =
   | "third_party_in"
   | "third_party_reclassify"
   | "third_party_out"
+  | "loan_out"
+  | "loan_repayment"
   | "interest";
 export type AccountType = "checking" | "savings" | "cash";
 export type WithdrawalMode = "free" | "restricted";
@@ -42,6 +44,7 @@ export interface Movement {
   date: Timestamp;
   personalEffectCents: number;
   thirdPartyEffectCents: number;
+  loanEffectCents?: number;
   accountEffectCents: number;
   feeCents?: number;
   personId?: string;
@@ -77,6 +80,7 @@ export interface ProjectContribution {
   amountCents: number;
   date: Timestamp;
   personId?: string;
+  personName?: string;
   accountId?: string;
   movementId?: string;
   note?: string;
@@ -120,6 +124,7 @@ export interface FinanceSummary {
   bankBalanceCents: number;
   personalBalanceCents: number;
   thirdPartyBalanceCents: number;
+  loansReceivableCents: number;
   monthIncomeCents: number;
   monthExpenseCents: number;
   monthSavingsCents: number;

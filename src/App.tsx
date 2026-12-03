@@ -69,6 +69,7 @@ import {
   type ProjectContribution,
 } from "./types";
 import { dateInputValue } from "./lib/format";
+import { loanBalance, thirdPartyEffects, type ThirdPartyOperation } from "./lib/thirdParties";
 import { firebaseConfigured } from "./lib/firebase";
 import { LiquidityOverview, LiquidityPage } from "./Liquidity";
 
@@ -542,7 +543,7 @@ function Dashboard() {
             <Stat
               label="Patrimonio personal"
               value={money(summary.personalBalanceCents)}
-              detail="Saldo propio neto de terceros"
+              detail="Saldo propio más préstamos por cobrar"
               icon={CircleDollarSign}
             />
             <Stat
@@ -821,7 +822,7 @@ function MovementRow({
   const typeLabel = isClassification
     ? "Saldo clasificado como dinero de terceros"
     : (movement.category ??
-      (movement.type === "transfer" ? "Transferencia interna" : movement.type));
+      ({ transfer: "Transferencia interna", loan_out: "Préstamo otorgado", loan_repayment: "Abono de préstamo", third_party_in: "Dinero recibido de terceros", third_party_out: "Dinero entregado a terceros" }[movement.type as string] ?? movement.type));
   return (
     <div className="flex items-center gap-3 py-3">
       <div
@@ -863,7 +864,9 @@ function MovementRow({
       )}
       {onDelete && (
         <button
+          type="button"
           onClick={onDelete}
+          aria-label={`Eliminar movimiento: ${movement.description}`}
           className="text-slate-600 hover:text-red-300"
         >
           <Trash2 size={15} />
@@ -1392,7 +1395,13 @@ function Movements() {
       color: "#fff",
       confirmButtonColor: "#ef6b78",
     });
-    if (r.isConfirmed) await deleteMovement(id);
+    if (r.isConfirmed) {
+      try {
+        await deleteMovement(id);
+      } catch (error) {
+        await Swal.fire({ icon: "error", title: "No se pudo eliminar", text: error instanceof Error ? error.message : "Intenta nuevamente.", background: "#101c2c", color: "#fff" });
+      }
+    }
   };
   return (
     <>
@@ -1611,6 +1620,8 @@ function Movements() {
                   <option value="third_party_in">Dinero recibido de terceros</option>
                   <option value="third_party_out">Dinero entregado a terceros</option>
                   <option value="third_party_reclassify">Ajuste de dinero de terceros</option>
+                  <option value="loan_out">Préstamo otorgado</option>
+                  <option value="loan_repayment">Abono de préstamo</option>
                 </select>
               </Field>
               <Field label="Cuenta">
@@ -1680,7 +1691,7 @@ function Movements() {
 }
 
 function ThirdParties() {
-  const { summary, people, accounts, movements, addPerson, addMovement } =
+  const { summary, people, accounts, movements, addPerson, addMovement, deletePerson, deleteMovement } =
     useFinance();
   const [personForm, setPersonForm] = useState(false);
   const [operationForm, setOperationForm] = useState(false);
@@ -1689,14 +1700,36 @@ function ThirdParties() {
   const [accountId, setAccountId] = useState("");
   const [amount, setAmount] = useState("");
   const [description, setDescription] = useState("");
-  const [operation, setOperation] = useState<
-    "third_party_in" | "third_party_reclassify" | "third_party_out"
-  >("third_party_in");
+  const [operation, setOperation] = useState<ThirdPartyOperation>("third_party_in");
+  const [busy, setBusy] = useState(false);
   const [date, setDate] = useState(dateInputValue());
   const pendingFor = (id: string) =>
     movements
       .filter((m) => m.personId === id)
       .reduce((sum, m) => sum + m.thirdPartyEffectCents, 0);
+  const receivableFor = (id: string) => loanBalance(movements, id);
+  const remove = async (id: string, person = false) => {
+    const result = await Swal.fire({
+      title: person ? "¿Eliminar persona y sus operaciones?" : "¿Eliminar operación?",
+      text: person
+        ? "Se eliminará todo su historial de dinero de terceros y préstamos. Los saldos se recalcularán. Sus aportes a proyectos se conservarán con su nombre."
+        : "El saldo de la cuenta y los montos pendientes se recalcularán.",
+      icon: "warning", showCancelButton: true, confirmButtonText: "Eliminar",
+      cancelButtonText: "Cancelar", confirmButtonColor: "#ef6b78", background: "#101c2c", color: "#fff",
+    });
+    if (!result.isConfirmed) return;
+    setBusy(true);
+    try {
+      if (person) {
+        await deletePerson(id);
+        if (personId === id) setPersonId("");
+      } else await deleteMovement(id);
+    } catch (error) {
+      await Swal.fire({ icon: "error", title: "No se pudo eliminar", text: error instanceof Error ? error.message : "Intenta nuevamente.", background: "#101c2c", color: "#fff" });
+    } finally {
+      setBusy(false);
+    }
+  };
   const editPending = async (person: (typeof people)[number]) => {
     const currentCents = pendingFor(person.id);
     const result = await Swal.fire({
@@ -1764,14 +1797,16 @@ function ThirdParties() {
   };
   const saveOperation = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (busy) return;
     const cents = centsFromInput(amount);
     const pending = personId ? pendingFor(personId) : 0;
     if (
       !personId ||
       !accountId ||
-      !cents ||
-      !description ||
-      (operation === "third_party_out" && cents > pending)
+      !Number.isSafeInteger(cents) || cents <= 0 ||
+      !description.trim() ||
+      (operation === "third_party_out" && cents > pending) ||
+      (operation === "loan_repayment" && cents > receivableFor(personId))
     ) {
       await Swal.fire({
         icon: "warning",
@@ -1779,51 +1814,53 @@ function ThirdParties() {
         text:
           operation === "third_party_out" && cents > pending
             ? "La devolución no puede superar el saldo pendiente de esa persona."
+            : operation === "loan_repayment" && cents > receivableFor(personId)
+              ? "El abono no puede superar el saldo que esa persona te debe."
             : "Completa persona, cuenta, monto y descripción.",
         background: "#101c2c",
         color: "#fff",
       });
       return;
     }
-    const isIncoming =
-      operation === "third_party_in" || operation === "third_party_reclassify";
-    const sign = isIncoming ? 1 : -1;
-    const accountEffectCents =
-      operation === "third_party_reclassify" ? 0 : cents * sign;
-    await addMovement({
-      type: operation,
-      amountCents: cents,
-      accountId,
-      personId,
-      description,
-      date: new Date(`${date}T12:00:00`),
-      accountEffectCents,
-      personalEffectCents: 0,
-      thirdPartyEffectCents: cents * sign,
-    });
-    setAmount("");
-    setDescription("");
-    setOperationForm(false);
-    await Swal.fire({
-      icon: "success",
-      title:
-        operation === "third_party_out"
-          ? "Devolución registrada"
-          : operation === "third_party_reclassify"
-            ? "Saldo clasificado"
-            : "Entrada registrada",
-      timer: 1400,
-      showConfirmButton: false,
-      background: "#101c2c",
-      color: "#fff",
-    });
+    setBusy(true);
+    try {
+      await addMovement({
+        type: operation,
+        amountCents: cents,
+        accountId,
+        personId,
+        description: description.trim(),
+        date: new Date(`${date}T12:00:00`),
+        ...thirdPartyEffects(operation, cents),
+      });
+      setAmount("");
+      setDescription("");
+      setOperationForm(false);
+      await Swal.fire({
+        icon: "success",
+        title:
+          operation === "loan_out" ? "Préstamo registrado"
+          : operation === "loan_repayment" ? "Abono registrado"
+          : operation === "third_party_out" ? "Devolución registrada"
+          : operation === "third_party_reclassify" ? "Saldo clasificado"
+          : "Entrada registrada",
+        timer: 1400,
+        showConfirmButton: false,
+        background: "#101c2c",
+        color: "#fff",
+      });
+    } catch (error) {
+      await Swal.fire({ icon: "error", title: "No se pudo registrar", text: error instanceof Error ? error.message : "Intenta nuevamente.", background: "#101c2c", color: "#fff" });
+    } finally {
+      setBusy(false);
+    }
   };
   return (
     <>
       <PageIntro
         eyebrow="Separación inteligente"
         title="Dinero de terceros"
-        text="El dinero de otras personas pasa por tus cuentas, pero nunca debe inflar tu patrimonio."
+        text="Administra dinero ajeno y lleva el control de lo que prestas y te deben devolver."
         action={
           <div className="flex flex-wrap gap-2">
             <button
@@ -1843,7 +1880,7 @@ function ThirdParties() {
           </div>
         }
       />
-      <div className="mb-5 grid gap-4 sm:grid-cols-2">
+      <div className="mb-5 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
         <Stat
           label="Pendiente de entregar"
           value={money(summary.thirdPartyBalanceCents)}
@@ -1851,6 +1888,7 @@ function ThirdParties() {
           icon={HeartHandshake}
           tone="amber"
         />
+        <Stat label="Préstamos por cobrar" value={money(summary.loansReceivableCents)} detail="Dinero propio prestado, aún no disponible" icon={Banknote} tone="mint" />
         <div className="panel flex items-center gap-4 p-5">
           <div className="rounded-xl bg-mint/10 p-3 text-mint">
             <ShieldCheck />
@@ -1858,7 +1896,7 @@ function ThirdParties() {
           <div>
             <p className="font-semibold text-white">Regla de oro</p>
             <p className="mt-1 text-xs leading-5 text-slate-400">
-              Recibido y entregado aquí siempre tiene efecto personal de $0.
+              Prestar y recuperar capital no cuenta como gasto ni ingreso. El préstamo sigue siendo patrimonio, pero no dinero disponible.
             </p>
           </div>
         </div>
@@ -1880,6 +1918,7 @@ function ThirdParties() {
           title="Registrar dinero de terceros"
           onSubmit={saveOperation}
           onCancel={() => setOperationForm(false)}
+          busy={busy}
         >
           <div className="grid gap-4 sm:grid-cols-2">
             <Field label="Operación">
@@ -1899,12 +1938,17 @@ function ThirdParties() {
                 <option value="third_party_out">
                   Dinero entregado a la persona
                 </option>
+                <option value="loan_out">Yo presto dinero a esta persona</option>
+                <option value="loan_repayment">La persona me devuelve un préstamo</option>
               </select>
               {operation === "third_party_reclassify" && (
                 <p className="mt-1 text-xs text-slate-500">
                   No aumenta el saldo bancario; solo separa una parte que ya
                   estaba registrada.
                 </p>
+              )}
+              {(operation === "loan_out" || operation === "loan_repayment") && (
+                <p className="mt-1 text-xs text-slate-500">{operation === "loan_out" ? "El dinero sale de tu cuenta y queda pendiente por cobrar." : "Registra un abono parcial o la devolución total: el dinero vuelve a tu cuenta."}</p>
               )}
             </Field>
             <Field label="Persona">
@@ -1917,7 +1961,7 @@ function ThirdParties() {
                 <option value="">Selecciona una persona</option>
                 {people.map((p) => (
                   <option key={p.id} value={p.id}>
-                    {p.name} · pendiente {money(pendingFor(p.id))}
+                    {p.name} · {operation === "loan_out" || operation === "loan_repayment" ? `te debe ${money(receivableFor(p.id))}` : `por entregar ${money(pendingFor(p.id))}`}
                   </option>
                 ))}
               </select>
@@ -1985,16 +2029,20 @@ function ThirdParties() {
                 <p className="font-medium text-slate-200">{p.name}</p>
                 <p className="text-xs text-slate-500">
                   {movements.filter((m) => m.personId === p.id).length}{" "}
-                  operaciones de dinero ajeno
+                  operaciones
                 </p>
               </div>
               <div className="text-left sm:text-right">
-                <p className="text-xs text-slate-500">Pendiente</p>
+                <p className="text-xs text-slate-500">Por entregar</p>
                 <p
                   className={`font-semibold ${pendingFor(p.id) > 0 ? "text-amber-200" : "text-mint"}`}
                 >
                   {money(pendingFor(p.id))}
                 </p>
+              </div>
+              <div className="text-left sm:text-right">
+                <p className="text-xs text-slate-500">Te debe / por cobrar</p>
+                <p className="font-semibold text-mint">{money(receivableFor(p.id))}</p>
               </div>
               <button
                 type="button"
@@ -2003,7 +2051,10 @@ function ThirdParties() {
                 aria-label={`Editar monto pendiente de ${p.name}`}
               >
                 <Pencil size={16} />
-                Editar monto
+                Editar por entregar
+              </button>
+              <button type="button" className="btn-ghost self-start text-red-300 sm:self-auto" disabled={busy} onClick={() => void remove(p.id, true)} aria-label={`Eliminar a ${p.name}`}>
+                <Trash2 size={16} /> Eliminar
               </button>
             </div>
           ))
@@ -2011,9 +2062,21 @@ function ThirdParties() {
           <Empty
             icon={UsersRound}
             title="No hay personas registradas"
-            text="Agrega a las personas cuyo dinero administras temporalmente."
+            text="Agrega a las personas cuyo dinero administras o a quienes les prestas."
           />
         )}
+      </div>
+      <div className="panel mt-5 p-5">
+        <h2 className="mb-4 font-semibold text-white">Historial de operaciones y préstamos</h2>
+        <div className={busy ? "pointer-events-none opacity-60" : "divide-y divide-white/[.06]"}>
+          {movements.filter((m) => m.type.startsWith("third_party_") || m.type === "loan_out" || m.type === "loan_repayment").map((m) => (
+            <div key={m.id}>
+              <p className="pt-3 text-xs text-slate-400">{people.find((p) => p.id === m.personId)?.name ?? "Sin persona asociada"}</p>
+              <MovementRow movement={m} onDelete={() => void remove(m.id)} />
+            </div>
+          ))}
+          {!movements.some((m) => m.type.startsWith("third_party_") || m.type === "loan_out" || m.type === "loan_repayment") && <Empty icon={HeartHandshake} title="Sin operaciones todavía" text="Registra dinero ajeno o tu primer préstamo a otra persona." />}
+        </div>
       </div>
     </>
   );
@@ -2795,7 +2858,7 @@ function Projects() {
             <p className="mt-2 text-xs text-slate-500">Participantes: {participantNames || "Solo tú"}</p>
             <div className="mt-5 grid grid-cols-3 gap-3 text-xs"><div><p className="text-slate-500">Presupuesto</p><p className="mt-1 font-semibold text-white">{money(project.budgetCents)}</p></div><div><p className="text-slate-500">Gastado</p><p className="mt-1 font-semibold text-amber-200">{money(expenses)}</p></div><div><p className="text-slate-500">Resultado</p><p className={`mt-1 font-semibold ${result >= 0 ? "text-mint" : "text-rose-300"}`}>{money(result)}</p></div></div>
              <p className="mt-3 text-xs text-slate-400">Aportes registrados: {money(contributions.reduce((sum, contribution) => sum + contribution.amountCents, 0))} · Tu aporte: {money(ownContribution)}</p>
-             {!!contributions.length && <div className="mt-4 space-y-2">{contributions.map((contribution) => <div className="flex items-center justify-between rounded-xl border border-white/[.06] px-3 py-2 text-xs" key={contribution.id}><span className="text-slate-300">{people.find((person) => person.id === contribution.personId)?.name ?? "Tú"}</span><span className="ml-auto mr-3 font-semibold text-white">{money(contribution.amountCents)}</span><button className="text-slate-400 hover:text-white" onClick={() => { setEditingContribution(contribution); setContributionProject(project); setContributionPersonId(contribution.personId ?? ""); setContributionAmount((contribution.amountCents / 100).toFixed(2)); setContributionReceived(!!contribution.accountId); setContributionAccountId(contribution.accountId ?? ""); }}>Editar</button><button className="ml-2 text-rose-300" onClick={() => void deleteProjectContribution(contribution.id)}>Eliminar</button></div>)}</div>}
+              {!!contributions.length && <div className="mt-4 space-y-2">{contributions.map((contribution) => <div className="flex items-center justify-between rounded-xl border border-white/[.06] px-3 py-2 text-xs" key={contribution.id}><span className="text-slate-300">{people.find((person) => person.id === contribution.personId)?.name ?? contribution.personName ?? (contribution.personId ? "Persona eliminada" : "Tú")}</span><span className="ml-auto mr-3 font-semibold text-white">{money(contribution.amountCents)}</span><button className="text-slate-400 hover:text-white" onClick={() => { setEditingContribution(contribution); setContributionProject(project); setContributionPersonId(contribution.personId ?? ""); setContributionAmount((contribution.amountCents / 100).toFixed(2)); setContributionReceived(!!contribution.accountId); setContributionAccountId(contribution.accountId ?? ""); }}>Editar</button><button className="ml-2 text-rose-300" onClick={() => void deleteProjectContribution(contribution.id)}>Eliminar</button></div>)}</div>}
              <div className="mt-5 flex flex-wrap gap-2"><button className="btn-primary" onClick={() => { setEntryProject(project); setEntryPaymentSource("account"); setEntryAccountId(accounts[0]?.id ?? ""); }}><Plus size={15} /> Registrar movimiento</button><button className="btn-ghost" onClick={() => { setEditingContribution(null); setContributionProject(project); setContributionAccountId(accounts[0]?.id ?? ""); }}><Plus size={15} /> Registrar aporte</button><button className="btn-ghost" onClick={() => void completeEqualSplit(project)}>Completar reparto igual</button><button className="btn-ghost" onClick={() => startEdit(project)}><Pencil size={15} /> Editar</button><button className="btn-ghost text-rose-300" onClick={() => void remove(project)}><Trash2 size={15} /> Eliminar</button></div>
           </div>;
         })}
@@ -3040,6 +3103,7 @@ function Reports() {
         "Efecto cuenta USD",
         "Efecto personal USD",
         "Efecto terceros USD",
+        "Efecto préstamos por cobrar USD",
       ],
       movements.map((m) => [
         dateOf(m.date),
@@ -3051,6 +3115,7 @@ function Reports() {
         (m.accountEffectCents / 100).toFixed(2),
         (m.personalEffectCents / 100).toFixed(2),
         (m.thirdPartyEffectCents / 100).toFixed(2),
+        ((m.loanEffectCents ?? 0) / 100).toFixed(2),
       ]),
     );
     void Swal.fire({
@@ -3071,7 +3136,7 @@ function Reports() {
       "RESUMEN",
       "Patrimonio personal USD",
       (summary.personalBalanceCents / 100).toFixed(2),
-      "Saldo bancario menos dinero pendiente de terceros",
+      "Saldo bancario menos dinero de terceros más préstamos por cobrar",
     );
     add(
       "RESUMEN",
@@ -3085,6 +3150,7 @@ function Reports() {
       (summary.thirdPartyBalanceCents / 100).toFixed(2),
       "No pertenece al patrimonio personal",
     );
+    add("RESUMEN", "Préstamos por cobrar USD", (summary.loansReceivableCents / 100).toFixed(2), "Patrimonio propio aún no disponible");
     add(
       "RESUMEN",
       "Ingresos recibidos del mes USD",
@@ -3140,6 +3206,7 @@ function Reports() {
         "Pendiente de entregar",
       ),
     );
+    people.forEach((person) => add("PRÉSTAMOS", person.name, (loanBalance(movements, person.id) / 100).toFixed(2), "Pendiente por cobrar"));
     recurringIncome.forEach((item) =>
       add(
         "INGRESOS FIJOS",
@@ -3230,7 +3297,7 @@ function Reports() {
       const expenses = linked.filter((movement) => movement.type === "expense").reduce((sum, movement) => sum + movement.amountCents, 0);
       const income = linked.filter((movement) => movement.type === "income").reduce((sum, movement) => sum + movement.amountCents, 0);
       const contributionLines = contributions.map((contribution) => {
-        const person = contribution.personId ? people.find((item) => item.id === contribution.personId)?.name ?? "Persona" : "Yo";
+        const person = contribution.personId ? people.find((item) => item.id === contribution.personId)?.name ?? contribution.personName ?? "Persona" : "Yo";
         return `${person}: ${money(contribution.amountCents)}`;
       });
       return `- ${project.name}: presupuesto ${money(project.budgetCents)} | aportes ${money(contributions.reduce((sum, contribution) => sum + contribution.amountCents, 0))} (${contributionLines.join(", ") || "ninguno"}) | gastos ${money(expenses)} | ingresos ${money(income)} | resultado ${money(income - expenses)} | estado ${project.status}${project.description ? ` | ${project.description}` : ""}`;
@@ -3239,7 +3306,7 @@ function Reports() {
       const pending = movements
         .filter((m) => m.personId === person.id)
         .reduce((sum, m) => sum + m.thirdPartyEffectCents, 0);
-      return `- ${person.name}: ${money(pending)} pendiente`;
+      return `- ${person.name}: ${money(pending)} por entregar | ${money(loanBalance(movements, person.id))} por cobrar por préstamos`;
     });
     return `Actúa como un analista financiero personal prudente y claro. No vendas productos financieros ni inventes información.
 
@@ -3248,6 +3315,7 @@ Analiza mis finanzas personales con los datos siguientes y entrega recomendacion
 REGLAS DE INTERPRETACIÓN
 - No cuentes transferencias entre mis cuentas como ingresos ni gastos.
 - No cuentes dinero de terceros como patrimonio personal.
+- Los préstamos que otorgué son patrimonio propio por cobrar, no dinero disponible. Prestar y recuperar capital no es gasto ni ingreso.
 - Diferencia ingresos reales de ingresos fijos esperados.
 - Diferencia intereses acreditados de tasas referenciales: una tasa no significa que ese rendimiento ya haya sido recibido.
 - Considera las restricciones de retiro de cada cuenta antes de evaluar mi liquidez.
@@ -3262,6 +3330,7 @@ RESUMEN ACTUAL
 - Patrimonio personal: ${money(summary.personalBalanceCents)}
 - Saldo bancario total: ${money(summary.bankBalanceCents)}
 - Dinero de terceros pendiente: ${money(summary.thirdPartyBalanceCents)}
+- Préstamos por cobrar: ${money(summary.loansReceivableCents)}
 - Ingresos reales del mes: ${money(summary.monthIncomeCents)}
 - Gastos reales del mes: ${money(summary.monthExpenseCents)}
 - Ahorro real del mes: ${money(summary.monthSavingsCents)}

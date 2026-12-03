@@ -116,7 +116,7 @@ export function LiquidityPage() {
       <section className="mt-5 rounded-3xl border border-violet/20 bg-violet/[.06] p-5 sm:p-6">
         <h2 className="flex items-center gap-2 font-semibold text-white"><Droplets size={18} className="text-violet" /> Tres conceptos para llevarte</h2>
         <div className="mt-4 grid gap-5 text-sm leading-6 text-slate-400 md:grid-cols-3">
-          <p><strong className="text-white">Patrimonio:</strong> tu saldo propio neto de terceros en esta app. Puede incluir dinero que todavía no puedes retirar.</p>
+          <p><strong className="text-white">Patrimonio:</strong> tu saldo propio neto de terceros más los préstamos por cobrar. El dinero prestado no está disponible hasta que te lo devuelvan.</p>
           <p><strong className="text-white">Liquidez:</strong> dinero accesible hoy. Un depósito a plazo puede ser tuyo y aun así tener poca liquidez hasta su vencimiento.</p>
           <p><strong className="text-white">Dinero comprometido:</strong> puede ser líquido y estar reservado para una meta. Los objetivos son asignaciones virtuales; aquí no se descuentan automáticamente. Los ingresos esperados tampoco se suman hasta recibirlos.</p>
         </div>
