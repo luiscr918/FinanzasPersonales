@@ -29,6 +29,7 @@ export function LiquidityPage() {
   const metrics = [
     { label: "Liquidez propia disponible", value: money(liquidity.availableCents), detail: "Lo que puedes usar hoy tras reservar el dinero de terceros." },
     { label: "Saldo con retiro restringido", value: money(liquidity.restrictedCents), detail: "Cuentas activas cuyo plazo de retiro todavía no vence." },
+    { label: "Dinero prestado, aún no disponible", value: money(summary.loansReceivableCents), detail: "Préstamos por cobrar: forman parte de tu patrimonio, pero no se suman a tu liquidez hasta que te los devuelvan." },
     { label: "Cobertura de gastos fijos", value: liquidity.coverageMonths === null ? "Sin referencia" : `${liquidity.coverageMonths.toLocaleString("es-EC", { maximumFractionDigits: 1 })} meses`, detail: "Liquidez propia ÷ gastos fijos mensuales registrados." },
   ];
   return (
@@ -48,7 +49,7 @@ export function LiquidityPage() {
           <NavLink to="/cuentas" className="btn-primary">Agregar cuenta</NavLink>
         </div>
       )}
-      <div className="grid gap-4 md:grid-cols-3">
+      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         {metrics.map((metric) => (
           <div key={metric.label} className="panel p-5">
             <h2 className="text-sm text-slate-400">{metric.label}</h2>
@@ -57,6 +58,10 @@ export function LiquidityPage() {
           </div>
         ))}
       </div>
+      <p className="mt-3 text-xs leading-5 text-slate-400">
+        Prestar y recuperar capital no cuenta como gasto ni ingreso. El dinero prestado ya salió del saldo de tus cuentas; no se descuenta otra vez de tu liquidez.{" "}
+        <NavLink to="/terceros" className="font-semibold text-mint">Ver préstamos y devoluciones →</NavLink>
+      </p>
       <div className="mt-5 grid gap-5 xl:grid-cols-2">
         <section className="panel p-5 sm:p-6">
           <h2 className="font-semibold text-white">De tu saldo a tu liquidez</h2>

@@ -539,7 +539,7 @@ function Dashboard() {
               </NavLink>
             }
           />
-          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-5">
             <Stat
               label="Patrimonio personal"
               value={money(summary.personalBalanceCents)}
@@ -552,6 +552,13 @@ function Dashboard() {
               detail="Incluye dinero en tránsito"
               icon={WalletCards}
               tone="violet"
+            />
+            <Stat
+              label="Préstamos por cobrar"
+              value={money(summary.loansReceivableCents)}
+              detail="Parte de tu patrimonio; no disponible hasta que te lo devuelvan"
+              icon={Banknote}
+              tone="mint"
             />
             <Stat
               label="Ingresos del mes"
@@ -567,6 +574,10 @@ function Dashboard() {
               tone="amber"
             />
           </div>
+          <p className="mt-3 text-xs leading-5 text-slate-400">
+            Prestar y recuperar capital no cuenta como gasto ni ingreso.{" "}
+            <NavLink to="/terceros" className="font-semibold text-mint">Ver préstamos y devoluciones →</NavLink>
+          </p>
           <LiquidityOverview />
           <div className="mt-5 grid gap-5 xl:grid-cols-[1.6fr_1fr]">
             <div className="panel p-5 sm:p-6">
